@@ -1,0 +1,6 @@
+{
+  "name": "Barta — Real-Time Messaging",
+  "description": "Fast, private 1-to-1 real-time messaging app supporting Bengali, Hindi, and English with instant delivery, read receipts, and photo sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

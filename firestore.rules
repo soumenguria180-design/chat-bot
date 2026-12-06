@@ -1,0 +1,333 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(username) {
+      return username is string && username.size() >= 3 && username.size() <= 24 && username.matches('^[a-z0-9_]{3,24}$');
+    }
+
+    function isChatIdForUser(chatId) {
+      return chatId.split('__').size() == 2 && request.auth.uid in chatId.split('__');
+    }
+
+    function isChatMember(chatId) {
+      return exists(/databases/$(database)/documents/chats/$(chatId))
+        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+    }
+
+    function isChatMemberAfter(chatId) {
+      return existsAfter(/databases/$(database)/documents/chats/$(chatId))
+        && request.auth.uid in getAfter(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Helpers
+    // ---------------------------------------------------------
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'displayName', 'displayNameLower',
+          'photoURL', 'about', 'isOnline', 'lastSeen', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'displayNameLower',
+          'photoURL', 'about', 'isOnline', 'lastSeen', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidUsername(data.username)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 50
+        && data.displayNameLower is string && data.displayNameLower.size() >= 1 && data.displayNameLower.size() <= 50
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.about is string && data.about.size() <= 120
+        && data.isOnline is bool
+        && data.lastSeen is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameDoc(data, username) {
+      return data.keys().hasAll(['uid', 'username', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'username', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidUsername(data.username)
+        && data.username == username
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidChat(data, chatId) {
+      return data.keys().hasAll([
+          'chatId', 'participants', 'lastMessageText', 'lastMessageType',
+          'lastMessageSenderId', 'lastMessageStatus', 'lastMessageAt',
+          'unreadFor', 'unreadCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'chatId', 'participants', 'lastMessageText', 'lastMessageType',
+          'lastMessageSenderId', 'lastMessageStatus', 'lastMessageAt',
+          'unreadFor', 'unreadCount', 'createdAt', 'updatedAt'
+        ])
+        && data.chatId is string && data.chatId == chatId && data.chatId.size() <= 128
+        && data.participants is list
+        && data.participants.size() == 2
+        && isValidId(data.participants[0])
+        && isValidId(data.participants[1])
+        && data.participants[0] != data.participants[1]
+        && data.lastMessageText is string && data.lastMessageText.size() <= 300
+        && data.lastMessageType is string && data.lastMessageType in ['text', 'image']
+        && data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128
+        && data.lastMessageStatus is string && data.lastMessageStatus in ['sent', 'delivered', 'seen']
+        && data.lastMessageAt is timestamp
+        && data.unreadFor is string && data.unreadFor.size() <= 128
+        && data.unreadCount is int && data.unreadCount >= 0 && data.unreadCount <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+          'senderId', 'type', 'text', 'attachmentId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'senderId', 'type', 'text', 'attachmentId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.senderId)
+        && data.type is string && data.type in ['text', 'image']
+        && data.text is string && data.text.size() <= 4000
+        && data.attachmentId is string && data.attachmentId.size() <= 128
+        && (
+          (data.type == 'text' && data.text.size() >= 1 && data.attachmentId == '') ||
+          (data.type == 'image' && data.attachmentId.size() >= 1 && isValidId(data.attachmentId))
+        )
+        && data.status is string && data.status in ['sent', 'delivered', 'seen']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttachment(data) {
+      return data.keys().hasAll(['senderId', 'mimeType', 'dataUrl', 'width', 'height', 'createdAt'])
+        && data.keys().hasOnly(['senderId', 'mimeType', 'dataUrl', 'width', 'height', 'createdAt'])
+        && isValidId(data.senderId)
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 450000
+        && data.width is int && data.width > 0 && data.width <= 4096
+        && data.height is int && data.height > 0 && data.height <= 4096
+        && data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // /users/{userId} - Public non-PII Directory & Presence
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && existing().uid is string;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastSeen == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastSeen', 'updatedAt'])
+            && incoming().lastSeen == request.time) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'displayNameLower', 'about', 'photoURL', 'username', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'displayNameLower', 'about', 'photoURL', 'username', 'isOnline', 'lastSeen', 'updatedAt'])
+            && incoming().lastSeen == request.time)
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // /usernames/{username} - Unique Handle Lock
+    // ---------------------------------------------------------
+    match /usernames/{username} {
+      allow get: if isSignedIn() && isValidUsername(username);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidUsername(username)
+        && isValidUsernameDoc(incoming(), username);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidUsername(username)
+        && existing().uid == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // /chats/{chatId} - 1-to-1 Conversations
+    // ---------------------------------------------------------
+    match /chats/{chatId} {
+      allow get: if isSignedIn()
+        && isValidId(chatId)
+        && (
+          (resource == null && isChatIdForUser(chatId)) ||
+          (resource != null && request.auth.uid in existing().participants)
+        );
+
+      allow list: if isSignedIn() && request.auth.uid in existing().participants;
+
+      allow create: if isSignedIn()
+        && isValidId(chatId)
+        && isValidChat(incoming(), chatId)
+        && request.auth.uid in incoming().participants
+        && chatId == (
+          incoming().participants[0] < incoming().participants[1]
+            ? incoming().participants[0] + '__' + incoming().participants[1]
+            : incoming().participants[1] + '__' + incoming().participants[0]
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastMessageAt == request.time
+        && incoming().lastMessageSenderId == request.auth.uid
+        && incoming().lastMessageStatus == 'sent'
+        && exists(/databases/$(database)/documents/users/$(incoming().participants[0]))
+        && exists(/databases/$(database)/documents/users/$(incoming().participants[1]));
+
+      allow update: if isSignedIn()
+        && isValidId(chatId)
+        && isValidChat(incoming(), chatId)
+        && request.auth.uid in existing().participants
+        && incoming().chatId == existing().chatId
+        && incoming().participants == existing().participants
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Participant sends a new message
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageText', 'lastMessageType', 'lastMessageSenderId',
+              'lastMessageStatus', 'lastMessageAt', 'unreadFor', 'unreadCount', 'updatedAt'
+            ])
+            && incoming().lastMessageSenderId == request.auth.uid
+            && incoming().lastMessageStatus == 'sent'
+            && incoming().lastMessageAt == request.time
+          ) ||
+          // Action 2: Recipient updates delivery / seen status
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageStatus', 'unreadFor', 'unreadCount', 'updatedAt'
+            ])
+            && existing().lastMessageSenderId != request.auth.uid
+            && (
+              (existing().lastMessageStatus == 'sent' && incoming().lastMessageStatus == 'delivered') ||
+              (incoming().lastMessageStatus == 'seen' && incoming().unreadCount == 0 && incoming().unreadFor == '')
+            )
+          ) ||
+          // Action 3: Recipient clears unread count
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['unreadFor', 'unreadCount', 'updatedAt'])
+            && existing().lastMessageSenderId != request.auth.uid
+            && incoming().unreadCount == 0
+            && incoming().unreadFor == ''
+          )
+        );
+
+      allow delete: if false;
+
+      // ---------------------------------------------------------
+      // /chats/{chatId}/messages/{messageId}
+      // ---------------------------------------------------------
+      match /messages/{messageId} {
+        allow get: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isChatMember(chatId);
+
+        allow list: if isSignedIn()
+          && isValidId(chatId)
+          && isChatMember(chatId);
+
+        allow create: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().senderId == request.auth.uid
+          && incoming().status == 'sent'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isChatMemberAfter(chatId)
+          && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastMessageAt == request.time;
+
+        allow update: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().senderId == existing().senderId
+          && incoming().type == existing().type
+          && incoming().text == existing().text
+          && incoming().attachmentId == existing().attachmentId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().senderId != request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && (
+            (existing().status == 'sent' && incoming().status in ['delivered', 'seen']) ||
+            (existing().status == 'delivered' && incoming().status == 'seen')
+          )
+          && isChatMember(chatId);
+
+        allow delete: if false;
+      }
+
+      // ---------------------------------------------------------
+      // /chats/{chatId}/attachments/{attachmentId}
+      // ---------------------------------------------------------
+      match /attachments/{attachmentId} {
+        allow get: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(attachmentId)
+          && isChatMember(chatId);
+
+        allow list: if false;
+
+        allow create: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(attachmentId)
+          && isValidAttachment(incoming())
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time
+          && isChatMemberAfter(chatId);
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}
